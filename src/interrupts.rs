@@ -7,6 +7,7 @@ use x86_64::instructions::port::Port;
 use x86_64::structures::idt::{
     InterruptDescriptorTable,
     InterruptStackFrame,
+    PageFaultErrorCode,
 };
 
 pub const PIC_1_OFFSET: u8 = 32;
@@ -52,6 +53,8 @@ lazy_static! {
             .set_handler_fn(
                 breakpoint_handler
             );
+
+        idt.page_fault.set_handler_fn(page_fault_handler);
 
         unsafe {
             idt.double_fault
@@ -169,6 +172,35 @@ fn breakpoint_handler(
     // Diagnostic: trivial output only (no Debug formatting to rule out SSE
     // stack-alignment faults inside core::fmt).
     serial_println!("[EXCEPTION] Breakpoint hit");
+}
+
+/// Page fault (#PF). There is no demand paging or user mode yet, so every page
+/// fault is a kernel bug: report the faulting address (CR2) and cause, then panic.
+/// Without this handler a #PF escalates to a double fault and CR2 context is lost.
+extern "x86-interrupt"
+fn page_fault_handler(
+    stack_frame: InterruptStackFrame,
+    error_code: PageFaultErrorCode,
+) {
+    use x86_64::registers::control::Cr2;
+
+    let fault_addr = Cr2::read();
+    serial_println!(
+        "[EXCEPTION] PAGE FAULT at {:#x} ({:?}) rip={:#x}",
+        fault_addr.as_u64(),
+        error_code,
+        stack_frame.instruction_pointer.as_u64()
+    );
+    if fault_addr.as_u64() < 0x1000 {
+        serial_println!("[EXCEPTION] (null-pointer dereference)");
+    }
+
+    panic!(
+        "PAGE FAULT at {:#x} ({:?})\n{:#?}",
+        fault_addr.as_u64(),
+        error_code,
+        stack_frame
+    );
 }
 
 extern "x86-interrupt"

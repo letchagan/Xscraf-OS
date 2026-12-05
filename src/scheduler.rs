@@ -4,7 +4,7 @@
 /// Implements priority-budget scheduling with fairness guarantees.
 
 use crate::task::{TaskId, TaskState};
-use crate::memory::PHYSICAL_MEMORY_OFFSET;
+use core::sync::atomic::{AtomicU64, Ordering};
 use spin::Mutex;
 use x86_64::registers::control::Cr3;
 
@@ -22,7 +22,37 @@ static SCHEDULER: Mutex<Scheduler> = Mutex::new(Scheduler {
 pub fn init_scheduler() {
     let mut sched = SCHEDULER.lock();
     sched.scheduler_ready = true;
-    crate::serial_println!("[SCHEDULER] Initialized (ready to switch tasks on timer)");
+    if PREEMPTIVE_SWITCHING_ENABLED {
+        crate::serial_println!("[SCHEDULER] Initialized (preemptive switching on timer)");
+    } else {
+        crate::serial_println!("[SCHEDULER] Initialized (preemptive switching DISABLED: no context save/restore yet)");
+    }
+}
+
+/// Preemptive task switching is disabled until the kernel has:
+///   1. a naked timer-interrupt entry stub that saves/restores all registers, and
+///   2. task address spaces that also map the kernel (currently each task gets an
+///      empty PML4, so loading it into CR3 triple-faults the CPU — observed in QEMU).
+/// Also, the switch path below takes spin locks and prints to serial, which can
+/// deadlock against code holding those locks when the timer interrupt fires.
+const PREEMPTIVE_SWITCHING_ENABLED: bool = false;
+
+/// Number of timer interrupts observed (lock-free; safe to update from IRQ context).
+static TIMER_TICKS: AtomicU64 = AtomicU64::new(0);
+
+/// The PIT is not reprogrammed, so it runs at the BIOS default rate:
+/// 1_193_182 Hz input clock / 65_536 divisor ≈ 18.2 Hz (≈ 54.9 ms per tick).
+pub const PIT_INPUT_HZ: u64 = 1_193_182;
+pub const PIT_DIVISOR: u64 = 65_536;
+
+/// Milliseconds since interrupts were enabled (derived from timer ticks).
+pub fn uptime_ms() -> u64 {
+    timer_ticks() * PIT_DIVISOR * 1000 / PIT_INPUT_HZ
+}
+
+/// Timer ticks since interrupts were enabled.
+pub fn timer_ticks() -> u64 {
+    TIMER_TICKS.load(Ordering::Relaxed)
 }
 
 /// Called from timer interrupt handler (IRQ0)
@@ -30,6 +60,12 @@ pub fn init_scheduler() {
 ///
 /// SAFETY: Must be called from interrupt context with interrupts disabled
 pub unsafe fn on_timer_tick() {
+    TIMER_TICKS.fetch_add(1, Ordering::Relaxed);
+
+    if !PREEMPTIVE_SWITCHING_ENABLED {
+        return;
+    }
+
     if !SCHEDULER.lock().scheduler_ready {
         return;  // Scheduler not ready yet
     }

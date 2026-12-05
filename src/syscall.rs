@@ -236,11 +236,11 @@ extern "C" fn syscall_handler(
                     }
                     Err(e) => {
                         crate::serial_println!("[SYSCALL] Send failed: {}", e);
-                        SyscallError::PermissionDenied as u64
+                        Err(SyscallError::PermissionDenied)
                     }
                 }
             } else {
-                SyscallError::InvalidArgument as u64
+                Err(SyscallError::InvalidArgument)
             }
         }
         SyscallNumber::ReceiveMessage => {

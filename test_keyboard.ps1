@@ -8,7 +8,8 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$repo = "D:\aether_kernel"
+# Repository root = folder containing this script (works wherever the repo is cloned).
+$repo = $PSScriptRoot
 $bootImg = Join-Path $repo "target\x86_64-aether_kernel\debug\bootimage-aether_kernel.bin"
 $serialLog = Join-Path $repo "qemu_serial.log"
 $qemu = "D:\Program Files\qemu\qemu-system-x86_64.exe"
@@ -22,8 +23,10 @@ if (-not (Test-Path -LiteralPath $bootImg)) {
 # Clean up stale serial log
 if (Test-Path -LiteralPath $serialLog) { Remove-Item -LiteralPath $serialLog -Force }
 
-# Kill any previous QEMU instance
-Get-Process -Name "qemu-system-x86_64" -ErrorAction SilentlyContinue | Stop-Process -Force
+# Stop only leftover QEMU instances running THIS boot image (not unrelated VMs).
+Get-CimInstance Win32_Process -Filter "Name = 'qemu-system-x86_64.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -and $_.CommandLine.Contains($bootImg) } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 
 $qemuArgs = @(
     "-m", "128M",
@@ -79,8 +82,21 @@ finally {
 Start-Sleep -Milliseconds 500
 
 Write-Host "`n[TEST] ===== SERIAL LOG ====="
-if (Test-Path -LiteralPath $serialLog) {
-    Get-Content -LiteralPath $serialLog
-} else {
-    Get-PSDrive -Name D
+if (-not (Test-Path -LiteralPath $serialLog)) {
+    Write-Host "[TEST] FAIL: serial log not created: $serialLog"
+    exit 1
 }
+$log = Get-Content -LiteralPath $serialLog
+$log
+
+# Verdict: kernel must reach READY, must not fault, and must receive typed keys.
+$failures = @()
+if (-not ($log -match '\[READY\]')) { $failures += "kernel never reached [READY]" }
+if ($log -match 'PANIC|DOUBLE FAULT') { $failures += "kernel panicked / faulted" }
+if (-not ($log -match '\[KEYBOARD\] Character: h')) { $failures += "no keystrokes received" }
+
+if ($failures.Count -gt 0) {
+    Write-Host "`n[TEST] FAIL: $($failures -join '; ')"
+    exit 1
+}
+Write-Host "`n[TEST] PASS"

@@ -16,6 +16,18 @@ pic8259 = "0.10.4"
 pc-keyboard = "0.7.0"
 linked_list_allocator = "0.10.4"
 
+# `cargo run` = build the boot image and launch it in QEMU (via `bootimage runner`,
+# configured in .cargo/config.toml). Type into the QEMU window to use the OS;
+# kernel debug/serial log is printed in the terminal that ran `cargo run`.
+[package.metadata.bootimage]
+run-args = [
+    "-serial", "stdio",           # kernel serial log -> this terminal
+    "-accel", "whpx", "-accel", "tcg",  # use Windows Hypervisor Platform if available, else emulate
+    "-m", "128M",
+    # No "-no-reboot" here, so the shell's `reboot` command restarts the OS
+    # instead of closing QEMU. (Test scripts still pass -no-reboot.)
+]
+
 [features]
 default = ["alloc"]
 alloc = []

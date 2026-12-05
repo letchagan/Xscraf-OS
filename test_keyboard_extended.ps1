@@ -8,7 +8,8 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$repo = "D:\aether_kernel"
+# Repository root = folder containing this script (works wherever the repo is cloned).
+$repo = $PSScriptRoot
 $bootImg = Join-Path $repo "target\x86_64-aether_kernel\debug\bootimage-aether_kernel.bin"
 $serialLog = Join-Path $repo "qemu_serial_extended.log"
 $qemu = "D:\Program Files\qemu\qemu-system-x86_64.exe"
@@ -22,8 +23,10 @@ if (-not (Test-Path -LiteralPath $bootImg)) {
 # Clean up stale serial log
 if (Test-Path -LiteralPath $serialLog) { Remove-Item -LiteralPath $serialLog -Force }
 
-# Kill any previous QEMU instance
-Get-Process -Name "qemu-system-x86_64" -ErrorAction SilentlyContinue | Stop-Process -Force
+# Stop only leftover QEMU instances running THIS boot image (not unrelated VMs).
+Get-CimInstance Win32_Process -Filter "Name = 'qemu-system-x86_64.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -and $_.CommandLine.Contains($bootImg) } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 
 $qemuArgs = @(
     "-m", "128M",
@@ -106,11 +109,12 @@ try {
     Write-Host "[TEST] === Test 5: Caps Lock ==="
     Send-Key "ret"
     Start-Sleep -Milliseconds 300
-    Send-Key "capslock"
+    # QEMU's key name is "caps_lock" ("capslock" is rejected as an invalid parameter).
+    Send-Key "caps_lock"
     Start-Sleep -Milliseconds 200
     foreach ($k in @("c","a","p","s")) { Send-Key $k }
     Start-Sleep -Milliseconds 300
-    Send-Key "capslock"
+    Send-Key "caps_lock"
     Start-Sleep -Milliseconds 200
     foreach ($k in @("o","f","f")) { Send-Key $k }
     Start-Sleep -Milliseconds 500
@@ -135,8 +139,29 @@ finally {
 Start-Sleep -Milliseconds 500
 
 Write-Host "`n[TEST] ===== SERIAL LOG ====="
-if (Test-Path -LiteralPath $serialLog) {
-    Get-Content -LiteralPath $serialLog
-} else {
-    Get-PSDrive -Name D
+if (-not (Test-Path -LiteralPath $serialLog)) {
+    Write-Host "[TEST] FAIL: serial log not created: $serialLog"
+    exit 1
 }
+$log = Get-Content -LiteralPath $serialLog
+$log
+
+# Verdict
+$failures = @()
+if (-not ($log -match '\[READY\]')) { $failures += "kernel never reached [READY]" }
+if ($log -match 'PANIC|DOUBLE FAULT') { $failures += "kernel panicked / faulted" }
+if (-not ($log -match '\[KEYBOARD\] Character: h')) { $failures += "basic typing: no keystrokes received" }
+if (-not ($log -match '\[KEYBOARD\] Character: \t')) { $failures += "tab not received" }
+if (-not ($log -cmatch '\[KEYBOARD\] Character: H')) { $failures += "shift: no uppercase H" }
+
+# Caps Lock: "caps" typed with Caps Lock on must arrive as C A P S, then "off" (after
+# toggling it off) must arrive lowercase.
+$chars = -join ($log | Where-Object { $_ -cmatch '^\[KEYBOARD\] Character: [A-Za-z]$' } |
+    ForEach-Object { $_.Substring($_.Length - 1) })
+if (-not $chars.Contains("CAPSoff")) { $failures += "caps lock: expected 'CAPSoff' in typed sequence" }
+
+if ($failures.Count -gt 0) {
+    Write-Host "`n[TEST] FAIL: $($failures -join '; ')"
+    exit 1
+}
+Write-Host "`n[TEST] PASS"

@@ -10,19 +10,11 @@ use x86_64::PhysAddr;
 /// Save current CPU context (called before switching away from a task)
 /// SAFETY: Must be called from kernel mode with interrupts disabled
 #[inline(never)]
-pub unsafe fn save_context(task: &mut Task) {
-    // This would normally be done in an interrupt handler (timer tick)
-    // For now, we save minimal state. A real implementation would use
-    // a naked function to capture all registers.
-
-    // Note: RIP, RSP, RFLAGS are typically saved by the exception handler
-    // Here we just document the process.
-
-    core::arch::asm!(
-        // Save general-purpose registers to task context
-        // This is a pseudo-code representation; actual asm! macro call
-        // would be in the timer interrupt handler
-    );
+pub unsafe fn save_context(_task: &mut Task) {
+    // NOT IMPLEMENTED: this is intentionally a no-op and currently has no callers.
+    // Register state must be captured by a naked timer-interrupt entry stub
+    // (RIP/RSP/RFLAGS are pushed by the CPU; GPRs must be pushed by the stub).
+    // Until that exists, the scheduler must not switch between task contexts.
 }
 
 /// Load task's page table (switch address space)

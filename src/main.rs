@@ -15,8 +15,10 @@ mod input;
 mod interrupts;
 mod ipc;
 mod memory;
+mod power;
 mod scheduler;
 mod serial;
+mod shell;
 mod stage4_test;
 mod syscall;
 mod task;
@@ -24,19 +26,8 @@ mod vga_buffer;
 
 use core::alloc::Layout;
 use core::panic::PanicInfo;
-use pc_keyboard::KeyCode;
 
 entry_point!(kernel_main);
-
-fn is_modifier_key(key: KeyCode) -> bool {
-    matches!(key,
-        KeyCode::LControl | KeyCode::RControl |
-        KeyCode::LShift | KeyCode::RShift |
-        KeyCode::LAlt |
-        KeyCode::LWin | KeyCode::RWin |
-        KeyCode::CapsLock
-    )
-}
 
 fn enable_sse() {
     use x86_64::registers::control::{Cr0, Cr0Flags, Cr4, Cr4Flags};
@@ -123,12 +114,15 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
 
     println!();
     println!("========================================");
-    println!("     Xscraf-OS Ready (Keyboard)        ");
+    println!("     Xscraf-OS Ready                    ");
     println!("========================================");
-    println!("Type something (interrupt-driven):");
+    println!("Type 'help' for a list of commands.");
     println!();
 
     serial_println!("[READY] Xscraf-OS awaiting keyboard interrupts");
+
+    let mut shell = shell::Shell::new();
+    shell.print_prompt();
 
     loop {
         // Process any pending scancodes from the interrupt queue
@@ -137,16 +131,13 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
                 match key {
                     pc_keyboard::DecodedKey::Unicode(character) => {
                         serial_println!("[KEYBOARD] Character: {}", character);
-                        print!("{}", character);
+                        shell.handle_char(character);
                     }
                     pc_keyboard::DecodedKey::RawKey(key) => {
-                        // Log raw keys for debugging, but only print non-modifier keys to VGA
+                        // Non-character keys: the shell uses Up/Down for history;
+                        // everything else (modifiers, F-keys) produces no console output.
                         serial_println!("[KEYBOARD] Raw key: {:?}", key);
-                        // Skip modifier keys (Ctrl, Shift, Alt, etc.) - they don't produce visible output
-                        let is_modifier = is_modifier_key(key);
-                        if !is_modifier {
-                            print!("{:?}", key);
-                        }
+                        shell.handle_raw_key(key);
                     }
                 }
             }

@@ -243,14 +243,14 @@ impl TaskManager {
 
     /// Priority-budget scheduler: round-robin within priority levels
     pub fn schedule(&mut self) -> Option<TaskId> {
+        // Borrow the task list separately from the ready queue (disjoint fields)
+        // so the closures below don't conflict with the mutable queue borrow.
+        let tasks = &self.tasks;
+        let find = |id: TaskId| tasks.iter().find(|t| t.id == id);
+
         // Remove finished/dead tasks
-        self.ready_queue.retain(|id| {
-            if let Some(task) = self.get_task(*id) {
-                task.state == TaskState::Ready
-            } else {
-                false
-            }
-        });
+        self.ready_queue
+            .retain(|id| find(*id).map_or(false, |task| task.state == TaskState::Ready));
 
         if self.ready_queue.is_empty() {
             return None;
@@ -258,7 +258,7 @@ impl TaskManager {
 
         // Group by priority, round-robin within each priority
         self.ready_queue.sort_by_key(|id| {
-            self.get_task(*id).map(|t| (u8::MAX - t.priority, *id)).unwrap_or((255, *id))
+            find(*id).map(|t| (u8::MAX - t.priority, *id)).unwrap_or((255, *id))
         });
 
         // Pick first ready task (highest priority, oldest in queue)
@@ -332,6 +332,25 @@ pub fn set_task_state(id: TaskId, state: TaskState) {
     if let Some(mgr) = manager.as_mut() {
         mgr.set_task_state(id, state);
     }
+}
+
+/// Display summary of one task (used by the shell's `tasks` command).
+pub struct TaskInfo {
+    pub id: TaskId,
+    pub parent_id: Option<TaskId>,
+    pub state: TaskState,
+    pub priority: u8,
+}
+
+/// List all tasks known to the task manager.
+pub fn list_tasks() -> Vec<TaskInfo> {
+    let manager = TASK_MANAGER.lock();
+    manager.as_ref().map_or_else(Vec::new, |mgr| {
+        mgr.tasks
+            .iter()
+            .map(|t| TaskInfo { id: t.id, parent_id: t.parent_id, state: t.state, priority: t.priority })
+            .collect()
+    })
 }
 
 /// Lightweight snapshot of task info for scheduler
