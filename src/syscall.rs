@@ -1,4 +1,5 @@
 use crate::{gdt, serial_println};
+use alloc::vec;
 use x86_64::{
     registers::model_specific::{Star, LStar, SFMask, KernelGsBase},
     registers::rflags::RFlags,
@@ -9,7 +10,7 @@ use x86_64::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u64)]
 pub enum SyscallNumber {
-    /// Exit the current process
+    /// Exit the current task
     Exit = 0,
     /// Write to a file descriptor
     Write = 1,
@@ -19,10 +20,16 @@ pub enum SyscallNumber {
     Alloc = 3,
     /// Free memory
     Free = 4,
-    /// Get process ID
+    /// Get task ID
     GetPid = 5,
     /// Yield CPU
     Yield = 6,
+    /// Create a child task (Xscraf-OS unique)
+    CreateTask = 7,
+    /// Send message to another task (message-passing IPC)
+    SendMessage = 8,
+    /// Receive message from queue (message-passing IPC)
+    ReceiveMessage = 9,
 }
 
 /// Syscall return value
@@ -159,6 +166,102 @@ extern "C" fn syscall_handler(
             serial_println!("[SYSCALL] Yield");
             Ok(0)
         }
+        SyscallNumber::CreateTask => {
+            // arg1 = entry_point, arg2 = stack_size, arg3 = priority
+            // Returns: new task ID (as u64)
+            serial_println!("[SYSCALL] CreateTask(entry={:#x}, stack_size={}, priority={})", arg1, arg2, arg3);
+
+            // Validate priority
+            if arg3 > 255 {
+                return SyscallError::InvalidArgument as u64;
+            }
+
+            // Get current task ID (caller)
+            let caller_id = crate::task::current_task()
+                .unwrap_or(crate::task::TaskId(1));
+
+            // Allocate new address space for child
+            let pml4_frame = crate::memory::create_address_space();
+
+            // Allocate stack (user will manage heap)
+            let stack_ptr = 0x7000_0000u64;  // High user space
+
+            // Create child task
+            let child_id = crate::task::create_task(
+                Some(caller_id),
+                arg1,
+                pml4_frame,
+                stack_ptr
+            );
+
+            // Grant child basic capabilities
+            let send_cap = crate::task::Capability::SendMessage {
+                dest_task: caller_id.as_u64(),
+                max_size: 4096,
+            };
+            let exit_cap = crate::task::Capability::Exit;
+
+            // TODO: crate::task::grant_capability(child_id, send_cap);
+            // TODO: crate::task::grant_capability(child_id, exit_cap);
+
+            crate::serial_println!("[SYSCALL] CreateTask -> child task ID = {}", child_id.as_u64());
+            Ok(child_id.as_u64())
+        }
+        SyscallNumber::SendMessage => {
+            // arg1 = dest_task_id, arg2 = msg_ptr, arg3 = msg_size
+            // Returns: 0 on success
+            serial_println!("[SYSCALL] SendMessage(dest={}, msg_ptr={:#x}, size={})", arg1, arg2, arg3);
+
+            // Validate message size
+            if arg3 > 4096 {
+                return SyscallError::InvalidArgument as u64;
+            }
+
+            // Get sender (current task)
+            let sender_id = crate::task::current_task()
+                .unwrap_or(crate::task::TaskId(1));
+
+            // Create message (TODO: copy data from user space at arg2)
+            let data = alloc::vec![0u8; arg3 as usize];
+
+            if let Ok(msg) = crate::ipc::Message::new(
+                sender_id,
+                crate::task::TaskId(arg1),
+                data
+            ) {
+                match crate::ipc::send_message(msg) {
+                    Ok(()) => {
+                        crate::serial_println!("[SYSCALL] Message sent to task {}", arg1);
+                        Ok(0)
+                    }
+                    Err(e) => {
+                        crate::serial_println!("[SYSCALL] Send failed: {}", e);
+                        SyscallError::PermissionDenied as u64
+                    }
+                }
+            } else {
+                SyscallError::InvalidArgument as u64
+            }
+        }
+        SyscallNumber::ReceiveMessage => {
+            // arg1 = buf_ptr, arg2 = buf_size
+            // Returns: message size received (or 0 if no message)
+            serial_println!("[SYSCALL] ReceiveMessage(buf_ptr={:#x}, size={})", arg1, arg2);
+
+            let receiver_id = crate::task::current_task()
+                .unwrap_or(crate::task::TaskId(1));
+
+            if let Some(msg) = crate::ipc::receive_message(receiver_id) {
+                let size = msg.data.len();
+                // TODO: copy msg.data to user space at arg1
+                crate::serial_println!("[SYSCALL] Received message from task {}, size={}",
+                    msg.sender_id.as_u64(), size);
+                Ok(size as u64)
+            } else {
+                crate::serial_println!("[SYSCALL] No message waiting");
+                Ok(0)  // No message
+            }
+        }
     };
 
     match result {
@@ -179,6 +282,9 @@ impl TryFrom<u64> for SyscallNumber {
             4 => Ok(SyscallNumber::Free),
             5 => Ok(SyscallNumber::GetPid),
             6 => Ok(SyscallNumber::Yield),
+            7 => Ok(SyscallNumber::CreateTask),
+            8 => Ok(SyscallNumber::SendMessage),
+            9 => Ok(SyscallNumber::ReceiveMessage),
             _ => Err(()),
         }
     }
