@@ -1,5 +1,4 @@
 use crate::{gdt, serial_println};
-use alloc::vec;
 use x86_64::{
     registers::model_specific::{Star, LStar, SFMask, KernelGsBase},
     registers::rflags::RFlags,
@@ -201,8 +200,8 @@ extern "C" fn syscall_handler(
             };
             let exit_cap = crate::task::Capability::Exit;
 
-            // TODO: crate::task::grant_capability(child_id, send_cap);
-            // TODO: crate::task::grant_capability(child_id, exit_cap);
+            crate::task::grant_capability(child_id, send_cap);
+            crate::task::grant_capability(child_id, exit_cap);
 
             crate::serial_println!("[SYSCALL] CreateTask -> child task ID = {}", child_id.as_u64());
             Ok(child_id.as_u64())

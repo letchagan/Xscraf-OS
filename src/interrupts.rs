@@ -28,6 +28,8 @@ pub static PICS: Mutex<ChainedPics> =
 pub enum InterruptIndex {
     Timer = PIC_1_OFFSET,
     Keyboard,
+    /// COM1 serial port (IRQ4)
+    Com1 = PIC_1_OFFSET + 4,
 }
 
 impl InterruptIndex {
@@ -80,6 +82,8 @@ lazy_static! {
             keyboard_interrupt_handler
         );
 
+        idt[InterruptIndex::Com1.as_usize()].set_handler_fn(com1_interrupt_handler);
+
         idt
     };
 }
@@ -101,12 +105,13 @@ pub fn init_pics() {
     unsafe {
         PICS.lock().initialize();
     }
-    // Unmask timer (IRQ0) and keyboard (IRQ1) on primary PIC.
-    // Bit = 0 means unmasked. 0b1111_1100 unmask IRQ0 and IRQ1.
+    // Unmask timer (IRQ0), keyboard (IRQ1) and COM1 (IRQ4) on the primary PIC.
+    // Bit = 0 means unmasked. (The UART's receive interrupt is enabled by
+    // uart_16550's init(), which runs on first serial use.)
     unsafe {
-        PICS.lock().write_masks(0b1111_1100, 0b1111_1111);
+        PICS.lock().write_masks(0b1110_1100, 0b1111_1111);
     }
-    serial_println!("[ OK ] 8259 PIC initialized, IRQ0/IRQ1 unmasked.");
+    serial_println!("[ OK ] 8259 PIC initialized, IRQ0/IRQ1/IRQ4 unmasked.");
 }
 
 /// Initialize the PS/2 keyboard controller (i8042) so it asserts IRQ1.
@@ -261,5 +266,39 @@ fn keyboard_interrupt_handler(
     unsafe {
         PICS.lock()
             .notify_end_of_interrupt(InterruptIndex::Keyboard.as_u8());
+    }
+}
+
+// --------------------------------------------------
+// COM1 serial input
+// --------------------------------------------------
+
+/// COM1 base I/O port (data register) and line status register.
+const COM1_DATA: u16 = 0x3F8;
+const COM1_LINE_STATUS: u16 = 0x3F8 + 5;
+
+extern "x86-interrupt"
+fn com1_interrupt_handler(
+    _stack_frame: InterruptStackFrame,
+) {
+    // Drain the UART receive FIFO into the queue. Reads the ports directly (no
+    // lock on SERIAL1) so this can't deadlock with code printing to serial.
+    // Bounded loop: the 16550 FIFO holds at most 16 bytes.
+    let mut status = Port::<u8>::new(COM1_LINE_STATUS);
+    let mut data = Port::<u8>::new(COM1_DATA);
+    for _ in 0..16 {
+        // SAFETY: reading the 16550 line status/data registers has no side
+        // effects beyond consuming the received byte.
+        if unsafe { status.read() } & 0x01 == 0 {
+            break; // no more data ready
+        }
+        let byte = unsafe { data.read() };
+        // Drop the byte if the queue is full (only under extreme input bursts).
+        let _ = input::SERIAL_RX_QUEUE.try_push(byte);
+    }
+
+    unsafe {
+        PICS.lock()
+            .notify_end_of_interrupt(InterruptIndex::Com1.as_u8());
     }
 }

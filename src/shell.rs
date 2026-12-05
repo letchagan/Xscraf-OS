@@ -1,9 +1,27 @@
-//! Minimal interactive kernel shell on the VGA text console.
+//! Minimal interactive kernel shell.
+//!
+//! Output goes to both the VGA text console and the COM1 serial console, so the
+//! shell can be used from the QEMU window or from the terminal running `cargo run`.
 //!
 //! The shell owns the current input line, so editing keys (Backspace) can only
 //! remove characters the user typed on that line — never kernel output or the prompt.
 
-use crate::{print, println, serial_println};
+use core::fmt;
+
+/// Write formatted shell output to both consoles (arguments are evaluated once).
+fn out_fmt(args: fmt::Arguments) {
+    crate::vga_buffer::_print(args);
+    crate::serial::_print(args);
+}
+
+macro_rules! out {
+    ($($arg:tt)*) => (out_fmt(format_args!($($arg)*)));
+}
+
+macro_rules! outln {
+    () => (out!("\n"));
+    ($($arg:tt)*) => (out!("{}\n", format_args!($($arg)*)));
+}
 
 const PROMPT: &str = "xscraf> ";
 /// Maximum input length. PROMPT + input always fits on one 80-column VGA line,
@@ -136,7 +154,7 @@ impl Shell {
     }
 
     pub fn print_prompt(&self) {
-        print!("{}", PROMPT);
+        out!("{}", PROMPT);
     }
 
     /// Handle one decoded character from the keyboard.
@@ -156,7 +174,7 @@ impl Shell {
         if self.len < MAX_LINE {
             self.line[self.len] = byte;
             self.len += 1;
-            print!("{}", byte as char);
+            out!("{}", byte as char);
         }
     }
 
@@ -164,18 +182,15 @@ impl Shell {
         // Only erase characters typed on this line; stop at the prompt.
         if self.len > 0 {
             self.len -= 1;
-            print!("\u{8}");
+            out!("\u{8}");
         }
     }
 
     fn submit(&mut self) {
-        println!();
+        outln!();
         let entered = self.current_line();
         // The buffer only ever holds printable ASCII, so UTF-8 decoding cannot fail.
         let line = core::str::from_utf8(entered.as_bytes()).unwrap_or("").trim();
-        if !line.is_empty() {
-            serial_println!("[SHELL] exec: {}", line);
-        }
         self.push_history(line);
         self.browse = None;
         self.len = 0;
@@ -193,31 +208,43 @@ fn execute(line: &str) {
     match cmd {
         "" => {}
         "help" => {
-            println!("Available commands:");
-            println!("  help        show this list (Up/Down arrows recall previous commands)");
-            println!("  clear       clear the screen");
-            println!("  echo TEXT   print TEXT");
-            println!("  uptime      time since boot");
-            println!("  mem         memory usage");
-            println!("  tasks       list kernel tasks");
-            println!("  shutdown    power off (aliases: exit, quit, poweroff)");
-            println!("  reboot      restart the system (alias: restart)");
+            outln!("Available commands:");
+            outln!("  help        show this list (Up/Down arrows recall previous commands)");
+            outln!("  clear       clear the screen");
+            outln!("  echo TEXT   print TEXT");
+            outln!("  date        current date and time from the hardware clock (alias: time)");
+            outln!("  uptime      time since boot");
+            outln!("  mem         memory usage");
+            outln!("  tasks       list kernel tasks");
+            outln!("  shutdown    power off (aliases: exit, quit, poweroff)");
+            outln!("  reboot      restart the system (alias: restart)");
         }
         "clear" => crate::vga_buffer::clear_screen(),
-        "echo" => println!("{}", args),
+        "echo" => outln!("{}", args),
+        "date" | "time" => cmd_date(),
         "uptime" => cmd_uptime(),
         "mem" => cmd_mem(),
         "tasks" => cmd_tasks(),
         "shutdown" | "exit" | "quit" | "poweroff" => crate::power::shutdown(),
         "reboot" | "restart" => crate::power::reboot(),
-        other => println!("unknown command: {} (type 'help')", other),
+        other => outln!("unknown command: {} (type 'help')", other),
+    }
+}
+
+fn cmd_date() {
+    match crate::rtc::read() {
+        Some(dt) => outln!(
+            "{:04}-{:02}-{:02} {:02}:{:02}:{:02} (hardware clock; UTC under QEMU by default)",
+            dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second
+        ),
+        None => outln!("date: hardware clock not available or returned invalid values"),
     }
 }
 
 fn cmd_uptime() {
     let ms = crate::scheduler::uptime_ms();
     let secs = ms / 1000;
-    println!(
+    outln!(
         "up {}h {}m {}.{:02}s ({} timer ticks at ~18.2 Hz)",
         secs / 3600,
         (secs / 60) % 60,
@@ -229,13 +256,13 @@ fn cmd_uptime() {
 
 fn cmd_mem() {
     let (used, free, total) = crate::memory::heap_stats();
-    println!(
+    outln!(
         "Kernel heap: {} KiB used, {} KiB free, {} KiB total",
         used / 1024,
         free / 1024,
         total / 1024
     );
-    println!(
+    outln!(
         "Usable RAM:  {} MiB (bootloader memory map)",
         crate::memory::usable_memory_bytes() / (1024 * 1024)
     );
@@ -243,16 +270,14 @@ fn cmd_mem() {
 
 fn cmd_tasks() {
     let tasks = crate::task::list_tasks();
-    println!("ID   PARENT  STATE    PRIORITY");
+    outln!("ID   PARENT  STATE    PRIORITY");
     for t in &tasks {
-        let parent = t.parent_id.map_or(0, |p| p.as_u64());
-        println!(
-            "{:<4} {:<7} {:<8} {}",
-            t.id.as_u64(),
-            parent,
-            alloc::format!("{:?}", t.state),
-            t.priority
-        );
+        let state = alloc::format!("{:?}", t.state);
+        match t.parent_id {
+            Some(p) => outln!("{:<4} {:<7} {:<8} {}", t.id.as_u64(), p.as_u64(), state, t.priority),
+            // Root of the task tree (the kernel init task).
+            None => outln!("{:<4} {:<7} {:<8} {}", t.id.as_u64(), "-", state, t.priority),
+        }
     }
-    println!("{} task(s). Note: task switching is disabled, so tasks are not executed yet.", tasks.len());
+    outln!("{} task(s). Note: task switching is disabled, so tasks are not executed yet.", tasks.len());
 }

@@ -31,3 +31,6 @@ run-args = [
 [features]
 default = ["alloc"]
 alloc = []
+# Print detailed boot diagnostics (memory init steps, demo/self-test narration)
+# to the serial console: `cargo run --features verbose-boot`.
+verbose-boot = []

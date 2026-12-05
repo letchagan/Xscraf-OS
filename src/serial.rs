@@ -38,3 +38,14 @@ macro_rules! serial_println {
     () => ($crate::serial_print!("\n"));
     ($($arg:tt)*) => ($crate::serial_print!("{}\n", format_args!($($arg)*)));
 }
+/// Detailed boot/diagnostic output. Printed only when built with
+/// `--features verbose-boot`; otherwise compiled out (arguments are still
+/// type-checked, so no unused-variable warnings appear in either build).
+#[macro_export]
+macro_rules! serial_debug {
+    ($($arg:tt)*) => {
+        if cfg!(feature = "verbose-boot") {
+            $crate::serial_println!($($arg)*);
+        }
+    };
+}

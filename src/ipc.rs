@@ -17,6 +17,7 @@ pub struct Message {
     pub sender_id: TaskId,
     pub receiver_id: TaskId,
     pub data: Vec<u8>,
+    #[allow(dead_code)] // not wired up yet (see PROGRESS.md)
     pub timestamp_ms: u64,
 }
 
@@ -37,6 +38,7 @@ impl Message {
 /// Per-task message queue
 #[derive(Debug)]
 pub struct MessageQueue {
+    #[allow(dead_code)] // not wired up yet (see PROGRESS.md)
     task_id: TaskId,
     messages: VecDeque<Message>,
 }
@@ -61,6 +63,7 @@ impl MessageQueue {
         self.messages.pop_front()
     }
 
+    #[allow(dead_code)] // not wired up yet (see PROGRESS.md)
     pub fn is_empty(&self) -> bool {
         self.messages.is_empty()
     }

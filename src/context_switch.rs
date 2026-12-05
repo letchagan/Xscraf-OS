@@ -1,11 +1,14 @@
-/// Context Switching for Xscraf-OS Tasks
-///
-/// Saves and restores CPU state when switching between tasks.
-/// Not used on first task creation (bootloader sets initial state).
+//! Context Switching for Xscraf-OS Tasks
+//!
+//! Saves and restores CPU state when switching between tasks.
+//! Not used on first task creation (bootloader sets initial state).
 
-use crate::task::{Task, TaskContext};
+// Scaffolding for task context switching; nothing calls it yet because
+// preemptive switching is disabled (see scheduler::PREEMPTIVE_SWITCHING_ENABLED).
+#![allow(dead_code)]
+
+use crate::task::Task;
 use x86_64::registers::control::Cr3;
-use x86_64::PhysAddr;
 
 /// Save current CPU context (called before switching away from a task)
 /// SAFETY: Must be called from kernel mode with interrupts disabled
@@ -19,7 +22,6 @@ pub unsafe fn save_context(_task: &mut Task) {
 
 /// Load task's page table (switch address space)
 pub fn load_page_table(task: &Task) {
-    let pml4_phys = task.pml4_frame.start_address();
     unsafe {
         Cr3::write(task.pml4_frame, Cr3::read().1);
     }

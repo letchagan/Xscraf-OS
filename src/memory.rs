@@ -88,27 +88,27 @@ static FRAME_ALLOCATOR: Mutex<Option<BootInfoFrameAllocator>> = Mutex::new(None)
 pub fn init(boot_info: &'static BootInfo) {
     use x86_64::registers::control::{Cr0, Cr0Flags, Cr4, Cr4Flags, Efer, EferFlags};
 
-    serial_println!("[MEM] Starting paging init...");
+    crate::serial_debug!("[MEM] Starting paging init...");
 
     // Get the bootloader-provided physical memory offset.
     let physical_memory_offset = VirtAddr::new(boot_info.physical_memory_offset);
-    serial_println!("[MEM] Physical memory offset: {:#x}", physical_memory_offset.as_u64());
+    crate::serial_debug!("[MEM] Physical memory offset: {:#x}", physical_memory_offset.as_u64());
     PHYSICAL_MEMORY_OFFSET.store(physical_memory_offset.as_u64(), Ordering::Release);
 
     // SAFETY: We're in early boot, single-threaded, and the page tables are valid.
     let mut mapper = unsafe { OffsetPageTable::new(active_level_4_table(), physical_memory_offset) };
-    serial_println!("[MEM] Mapper created");
+    crate::serial_debug!("[MEM] Mapper created");
 
     // Create a frame allocator that uses the bootloader's memory map.
     let mut frame_allocator = BootInfoFrameAllocator::new(&boot_info.memory_map);
-    serial_println!("[MEM] Frame allocator created");
+    crate::serial_debug!("[MEM] Frame allocator created");
 
     // Identity map the first 4 MiB (low memory), EXCEPT page 0.
     // This covers the VGA buffer (0xB8000) and early structures; already-mapped
     // pages (e.g. the kernel image) are skipped.
     // Page 0 is deliberately left unmapped so null-pointer dereferences fault
     // instead of silently reading/writing physical memory at address 0.
-    serial_println!("[MEM] Identity mapping first 4 MiB (excluding null page)...");
+    crate::serial_debug!("[MEM] Identity mapping first 4 MiB (excluding null page)...");
     let mut mapped_count = 0;
     for frame_idx in 1..(4 * 1024 * 1024 / 4096) {
         let frame: PhysFrame<Size4KiB> = PhysFrame::containing_address(PhysAddr::new((frame_idx * 4096) as u64));
@@ -129,22 +129,24 @@ pub fn init(boot_info: &'static BootInfo) {
             }
         }
     }
-    serial_println!("[MEM] Identity mapped {} new pages", mapped_count);
+    crate::serial_debug!("[MEM] Identity mapped {} new pages", mapped_count);
     {
         use x86_64::structures::paging::Translate;
         let null_mapped = mapper.translate_addr(VirtAddr::new(0)).is_some();
-        serial_println!("[MEM] Null page mapped: {}", null_mapped);
+        if null_mapped {
+            serial_println!("[MEM] WARNING: null page is mapped; null dereferences will not fault");
+        }
     }
 
     // Map the heap region (1 MiB at HEAP_START) with WRITABLE but NO_EXECUTE.
     // Allocate frames from our frame allocator.
-    serial_println!("[MEM] Mapping heap region at {:#x}...", HEAP_START);
+    crate::serial_debug!("[MEM] Mapping heap region at {:#x}...", HEAP_START);
     let heap_start_page = Page::containing_address(VirtAddr::new(HEAP_START as u64));
     let heap_pages = HEAP_SIZE / 4096;
-    serial_println!("[MEM] Heap pages to map: {}", heap_pages);
+    crate::serial_debug!("[MEM] Heap pages to map: {}", heap_pages);
     for i in 0..heap_pages {
         if i % 64 == 0 {
-            serial_println!("[MEM] Mapping heap page {}/{}", i, heap_pages);
+            crate::serial_debug!("[MEM] Mapping heap page {}/{}", i, heap_pages);
         }
         let page = heap_start_page + u64::try_from(i).unwrap();
         let frame = frame_allocator.allocate_frame().expect("out of frames for heap");
@@ -155,10 +157,10 @@ pub fn init(boot_info: &'static BootInfo) {
                 .flush();
         }
     }
-    serial_println!("[MEM] Heap mapped ({} pages)", heap_pages);
+    crate::serial_debug!("[MEM] Heap mapped ({} pages)", heap_pages);
 
     // Enable NXE (No-Execute Enable) in EFER
-    serial_println!("[MEM] Enabling NXE...");
+    crate::serial_debug!("[MEM] Enabling NXE...");
     unsafe {
         let mut efer = Efer::read();
         efer.insert(EferFlags::NO_EXECUTE_ENABLE);
@@ -166,7 +168,7 @@ pub fn init(boot_info: &'static BootInfo) {
     }
 
     // Enable WP (Write Protect) in CR0 to enforce read-only for supervisor
-    serial_println!("[MEM] Enabling WP...");
+    crate::serial_debug!("[MEM] Enabling WP...");
     unsafe {
         let mut cr0 = Cr0::read();
         cr0.insert(Cr0Flags::WRITE_PROTECT);
@@ -190,7 +192,7 @@ pub fn init(boot_info: &'static BootInfo) {
 
     // Initialize the global heap allocator.
     // SAFETY: Heap region is mapped and exclusive to kernel.
-    serial_println!("[MEM] Initializing heap allocator...");
+    crate::serial_debug!("[MEM] Initializing heap allocator...");
     unsafe {
         ALLOCATOR.lock().init(HEAP_START as *mut u8, HEAP_SIZE);
     }
@@ -279,7 +281,7 @@ unsafe impl FrameAllocator<Size4KiB> for GlobalFrameAllocator {
 pub fn create_address_space() -> PhysFrame<Size4KiB> {
     // alloc_page_table_frame returns an already-zeroed frame.
     let frame = alloc_page_table_frame().expect("failed to allocate PML4 frame");
-    serial_println!("[MEM] New address space: PML4 at phys {:#x}", frame.start_address().as_u64());
+    crate::serial_debug!("[MEM] New address space: PML4 at phys {:#x}", frame.start_address().as_u64());
     frame
 }
 

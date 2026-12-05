@@ -150,15 +150,20 @@ $log
 $failures = @()
 if (-not ($log -match '\[READY\]')) { $failures += "kernel never reached [READY]" }
 if ($log -match 'PANIC|DOUBLE FAULT') { $failures += "kernel panicked / faulted" }
-if (-not ($log -match '\[KEYBOARD\] Character: h')) { $failures += "basic typing: no keystrokes received" }
-if (-not ($log -match '\[KEYBOARD\] Character: \t')) { $failures += "tab not received" }
-if (-not ($log -cmatch '\[KEYBOARD\] Character: H')) { $failures += "shift: no uppercase H" }
-
-# Caps Lock: "caps" typed with Caps Lock on must arrive as C A P S, then "off" (after
-# toggling it off) must arrive lowercase.
-$chars = -join ($log | Where-Object { $_ -cmatch '^\[KEYBOARD\] Character: [A-Za-z]$' } |
-    ForEach-Object { $_.Substring($_.Length - 1) })
-if (-not $chars.Contains("CAPSoff")) { $failures += "caps lock: expected 'CAPSoff' in typed sequence" }
+# Each test line is submitted with Enter, so the shell reports it as an unknown
+# command; the reported text proves what the shell actually received.
+function Expect-Cmd([string]$text, [string]$what) {
+    # -cmatch: case-sensitive (Shift / Caps Lock checks depend on case)
+    if (-not ($log -cmatch [regex]::Escape("unknown command: $text ("))) {
+        $script:failures += "${what}: shell did not receive '$text'"
+    }
+}
+Expect-Cmd "hello"   "basic typing"
+Expect-Cmd "hel"     "backspace"       # "hello" + 2x Backspace
+Expect-Cmd "tab"     "tab"             # Tab becomes a space, then "tab" (leading space trimmed)
+Expect-Cmd "HELLO"   "shift"
+Expect-Cmd "CAPSoff" "caps lock"       # "caps" with Caps Lock on, "off" after turning it off
+Expect-Cmd "newline" "enter"
 
 if ($failures.Count -gt 0) {
     Write-Host "`n[TEST] FAIL: $($failures -join '; ')"

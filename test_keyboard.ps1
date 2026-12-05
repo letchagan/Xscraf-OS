@@ -89,11 +89,12 @@ if (-not (Test-Path -LiteralPath $serialLog)) {
 $log = Get-Content -LiteralPath $serialLog
 $log
 
-# Verdict: kernel must reach READY, must not fault, and must receive typed keys.
+# Verdict: kernel must reach READY, must not fault, and the shell must echo the
+# typed text (the shell mirrors its console output to serial).
 $failures = @()
 if (-not ($log -match '\[READY\]')) { $failures += "kernel never reached [READY]" }
 if ($log -match 'PANIC|DOUBLE FAULT') { $failures += "kernel panicked / faulted" }
-if (-not ($log -match '\[KEYBOARD\] Character: h')) { $failures += "no keystrokes received" }
+if (-not ($log -match 'xscraf> hello aether')) { $failures += "typed text 'hello aether' not echoed by shell" }
 
 if ($failures.Count -gt 0) {
     Write-Host "`n[TEST] FAIL: $($failures -join '; ')"

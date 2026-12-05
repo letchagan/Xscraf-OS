@@ -94,6 +94,78 @@ impl ScancodeQueue {
 /// Global scancode queue instance.
 pub static SCANCODE_QUEUE: ScancodeQueue = ScancodeQueue::new();
 
+/// Bytes received on COM1 (same SPSC byte queue type).
+/// Producer: COM1 interrupt handler (IRQ4). Consumer: main loop.
+pub static SERIAL_RX_QUEUE: ScancodeQueue = ScancodeQueue::new();
+
+/// A decoded input event from the serial console.
+pub enum SerialInput {
+    Char(char),
+    Up,
+    Down,
+}
+
+#[derive(Clone, Copy)]
+enum EscState {
+    Normal,
+    /// Received ESC.
+    Esc,
+    /// Received ESC '[' (CSI); waiting for parameter bytes / final byte.
+    Csi,
+}
+
+/// Turns raw terminal bytes into shell input: printable ASCII, Enter (CR, LF or
+/// CRLF), Backspace (BS or DEL), Tab, and arrow keys (`ESC [ A` / `ESC [ B`).
+/// All other bytes and escape sequences are ignored.
+pub struct SerialDecoder {
+    state: EscState,
+    last_was_cr: bool,
+}
+
+impl SerialDecoder {
+    pub const fn new() -> Self {
+        SerialDecoder { state: EscState::Normal, last_was_cr: false }
+    }
+
+    pub fn feed(&mut self, byte: u8) -> Option<SerialInput> {
+        match self.state {
+            EscState::Esc => {
+                self.state = if byte == b'[' { EscState::Csi } else { EscState::Normal };
+                return None;
+            }
+            EscState::Csi => {
+                // Parameter/intermediate bytes (e.g. "1;5") continue the sequence.
+                if (0x20..=0x3F).contains(&byte) {
+                    return None;
+                }
+                self.state = EscState::Normal;
+                return match byte {
+                    b'A' => Some(SerialInput::Up),
+                    b'B' => Some(SerialInput::Down),
+                    _ => None,
+                };
+            }
+            EscState::Normal => {}
+        }
+
+        let previous_was_cr = core::mem::replace(&mut self.last_was_cr, byte == b'\r');
+        match byte {
+            0x1B => {
+                self.state = EscState::Esc;
+                None
+            }
+            b'\r' => Some(SerialInput::Char('\n')),
+            // LF right after CR is the second half of CRLF: ignore it.
+            b'\n' if previous_was_cr => None,
+            b'\n' => Some(SerialInput::Char('\n')),
+            0x08 | 0x7F => Some(SerialInput::Char('\u{8}')),
+            b'\t' => Some(SerialInput::Char('\t')),
+            0x20..=0x7E => Some(SerialInput::Char(byte as char)),
+            _ => None,
+        }
+    }
+}
+
 /// Keyboard state machine for processing scancodes into key events.
 /// This runs in the main loop, not in interrupt context.
 pub struct KeyboardProcessor {

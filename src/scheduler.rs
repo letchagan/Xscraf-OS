@@ -10,6 +10,7 @@ use x86_64::registers::control::Cr3;
 
 /// Per-CPU scheduler state
 pub struct Scheduler {
+    #[allow(dead_code)] // not wired up yet (see PROGRESS.md)
     current_task: Option<TaskId>,
     scheduler_ready: bool,
 }
@@ -89,7 +90,7 @@ pub unsafe fn on_timer_tick() {
 unsafe fn perform_task_switch(current: Option<TaskId>, next: Option<TaskId>) {
     if let Some(curr_id) = current {
         // Save current task's page table context
-        if let Some(curr_task) = crate::task::get_task_snapshot(curr_id) {
+        if crate::task::get_task_snapshot(curr_id).is_some() {
             crate::serial_println!("[SCHED] Saving task {} context", curr_id.as_u64());
         }
     }
@@ -104,7 +105,6 @@ unsafe fn perform_task_switch(current: Option<TaskId>, next: Option<TaskId>) {
             );
 
             // Switch page tables (address space)
-            let pml4_phys = next_task.pml4_frame.start_address();
             let pml4_flags = Cr3::read().1;
             Cr3::write(next_task.pml4_frame, pml4_flags);
 
@@ -115,11 +115,13 @@ unsafe fn perform_task_switch(current: Option<TaskId>, next: Option<TaskId>) {
 }
 
 /// Get current running task
+#[allow(dead_code)] // not wired up yet (see PROGRESS.md)
 pub fn get_current_task() -> Option<TaskId> {
     SCHEDULER.lock().current_task
 }
 
 /// Yield CPU to scheduler
+#[allow(dead_code)] // not wired up yet (see PROGRESS.md)
 pub fn yield_task() {
     unsafe {
         // Let scheduler pick next task
@@ -128,11 +130,13 @@ pub fn yield_task() {
 }
 
 /// Statistics (for debugging)
+#[allow(dead_code)] // not wired up yet (see PROGRESS.md)
 pub struct SchedulerStats {
     pub total_switches: u64,
     pub current_task: Option<TaskId>,
 }
 
+#[allow(dead_code)] // not wired up yet (see PROGRESS.md)
 pub fn get_stats() -> SchedulerStats {
     let sched = SCHEDULER.lock();
     SchedulerStats {

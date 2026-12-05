@@ -7,10 +7,8 @@
 /// - Message-passing IPC (kernel-copied)
 
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU64, Ordering};
 use spin::Mutex;
 use x86_64::structures::paging::PhysFrame;
-use x86_64::PhysAddr;
 
 /// Task ID (unique, never reused)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -25,6 +23,7 @@ impl TaskId {
 
 /// Task state in the scheduler queue
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // not wired up yet (see PROGRESS.md)
 pub enum TaskState {
     /// Runnable, not currently executing
     Ready,
@@ -40,6 +39,7 @@ pub enum TaskState {
 
 /// Capability types (what tasks can do)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // not wired up yet (see PROGRESS.md)
 pub enum Capability {
     /// Read N bytes at address (sealed: address + size cannot grow)
     Read { addr: u64, size: u64 },
@@ -63,12 +63,27 @@ pub enum Capability {
     Exit,
 }
 
+/// True if the held range [held_addr, held_addr + held_size) fully contains the
+/// requested range [req_addr, req_addr + req_size).
+///
+/// Uses checked arithmetic: a range whose end overflows u64 is never covered.
+/// (Previously plain `+` was used; in release builds an overflowing request such as
+/// `{ addr: 0x10, size: u64::MAX }` wrapped to a small end address and was wrongly granted.)
+#[allow(dead_code)] // not wired up yet (see PROGRESS.md)
+fn range_covers(held_addr: u64, held_size: u64, req_addr: u64, req_size: u64) -> bool {
+    match (held_addr.checked_add(held_size), req_addr.checked_add(req_size)) {
+        (Some(held_end), Some(req_end)) => held_addr <= req_addr && req_end <= held_end,
+        _ => false,
+    }
+}
+
 /// Capability set (what a task can do)
 #[derive(Debug, Clone)]
 pub struct CapabilitySet {
     caps: Vec<Capability>,
 }
 
+#[allow(dead_code)] // not wired up yet (see PROGRESS.md)
 impl CapabilitySet {
     pub fn new() -> Self {
         CapabilitySet { caps: Vec::new() }
@@ -81,11 +96,9 @@ impl CapabilitySet {
     pub fn has_capability(&self, cap: &Capability) -> bool {
         self.caps.iter().any(|c| {
             match (c, cap) {
-                (Capability::Read { addr: a1, size: s1 }, Capability::Read { addr: a2, size: s2 }) => {
-                    *a1 <= *a2 && *a1 + *s1 >= *a2 + *s2
-                }
-                (Capability::Write { addr: a1, size: s1 }, Capability::Write { addr: a2, size: s2 }) => {
-                    *a1 <= *a2 && *a1 + *s1 >= *a2 + *s2
+                (Capability::Read { addr: a1, size: s1 }, Capability::Read { addr: a2, size: s2 })
+                | (Capability::Write { addr: a1, size: s1 }, Capability::Write { addr: a2, size: s2 }) => {
+                    range_covers(*a1, *s1, *a2, *s2)
                 }
                 (c1, c2) => c1 == c2,
             }
@@ -105,6 +118,7 @@ impl CapabilitySet {
 
 /// Task context (CPU registers, flags)
 #[derive(Debug, Clone, Copy)]
+#[allow(dead_code)] // not wired up yet (see PROGRESS.md)
 pub struct TaskContext {
     pub rax: u64,
     pub rbx: u64,
@@ -156,6 +170,7 @@ pub struct Task {
     pub id: TaskId,
     pub parent_id: Option<TaskId>,
     pub state: TaskState,
+    #[allow(dead_code)] // not wired up yet (see PROGRESS.md)
     pub context: TaskContext,
     pub pml4_frame: PhysFrame<x86_64::structures::paging::Size4KiB>,
     pub capabilities: CapabilitySet,
@@ -164,6 +179,7 @@ pub struct Task {
     /// Priority (0-255, higher = more CPU time)
     pub priority: u8,
     /// CPU time used this round (ms)
+    #[allow(dead_code)] // not wired up yet (see PROGRESS.md)
     pub cpu_used_ms: u64,
 }
 
@@ -276,9 +292,15 @@ impl TaskManager {
 static TASK_MANAGER: Mutex<Option<TaskManager>> = Mutex::new(None);
 
 pub fn init() {
-    let mut manager = TASK_MANAGER.lock();
-    *manager = Some(TaskManager::new());
-    crate::serial_println!("[TASK] Task manager initialized");
+    let mut mgr = TaskManager::new();
+    // Task 1 is the kernel/init task: the root of the task tree. Other code
+    // (demo, self-tests, syscall fallbacks) refers to it as TaskId(1). It runs in
+    // the kernel's own address space, so its PML4 is the one currently in CR3.
+    let (kernel_pml4, _) = x86_64::registers::control::Cr3::read();
+    let init_id = mgr.create_task(None, 0, kernel_pml4, 0);
+    debug_assert_eq!(init_id, TaskId(1));
+    *TASK_MANAGER.lock() = Some(mgr);
+    crate::serial_println!("[TASK] Task manager initialized (task 1 = kernel init)");
 }
 
 pub fn create_task(
@@ -334,6 +356,15 @@ pub fn set_task_state(id: TaskId, state: TaskState) {
     }
 }
 
+/// Grant a capability to a task (no-op if the task does not exist).
+/// Must not be called from interrupt context (takes the task-manager lock).
+pub fn grant_capability(id: TaskId, cap: Capability) {
+    let mut manager = TASK_MANAGER.lock();
+    if let Some(mgr) = manager.as_mut() {
+        mgr.grant_capability(id, cap);
+    }
+}
+
 /// Display summary of one task (used by the shell's `tasks` command).
 pub struct TaskInfo {
     pub id: TaskId,
@@ -359,5 +390,6 @@ pub struct TaskSnapshot {
     pub priority: u8,
     pub cpu_budget_ms: u64,
     pub pml4_frame: x86_64::structures::paging::PhysFrame<x86_64::structures::paging::Size4KiB>,
+    #[allow(dead_code)] // not wired up yet (see PROGRESS.md)
     pub state: TaskState,
 }

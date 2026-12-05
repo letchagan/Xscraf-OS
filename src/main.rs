@@ -16,6 +16,7 @@ mod interrupts;
 mod ipc;
 mod memory;
 mod power;
+mod rtc;
 mod scheduler;
 mod serial;
 mod shell;
@@ -120,30 +121,44 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
     println!();
 
     serial_println!("[READY] Xscraf-OS awaiting keyboard interrupts");
+    serial_println!("Type 'help' for a list of commands (here or in the QEMU window).");
 
     let mut shell = shell::Shell::new();
+    let mut serial_decoder = input::SerialDecoder::new();
     shell.print_prompt();
 
     loop {
-        // Process any pending scancodes from the interrupt queue
+        // PS/2 keyboard (QEMU window)
         while let Some(scancode) = input::SCANCODE_QUEUE.try_pop() {
             if let Some(key) = input::KEYBOARD_PROCESSOR.process_scancode(scancode) {
                 match key {
-                    pc_keyboard::DecodedKey::Unicode(character) => {
-                        serial_println!("[KEYBOARD] Character: {}", character);
-                        shell.handle_char(character);
-                    }
-                    pc_keyboard::DecodedKey::RawKey(key) => {
-                        // Non-character keys: the shell uses Up/Down for history;
-                        // everything else (modifiers, F-keys) produces no console output.
-                        serial_println!("[KEYBOARD] Raw key: {:?}", key);
-                        shell.handle_raw_key(key);
-                    }
+                    pc_keyboard::DecodedKey::Unicode(character) => shell.handle_char(character),
+                    // Non-character keys: the shell uses Up/Down for history;
+                    // everything else (modifiers, F-keys) is ignored.
+                    pc_keyboard::DecodedKey::RawKey(key) => shell.handle_raw_key(key),
                 }
             }
         }
 
-        x86_64::instructions::hlt();
+        // COM1 serial console (terminal running `cargo run`)
+        while let Some(byte) = input::SERIAL_RX_QUEUE.try_pop() {
+            match serial_decoder.feed(byte) {
+                Some(input::SerialInput::Char(c)) => shell.handle_char(c),
+                Some(input::SerialInput::Up) => shell.handle_raw_key(pc_keyboard::KeyCode::ArrowUp),
+                Some(input::SerialInput::Down) => shell.handle_raw_key(pc_keyboard::KeyCode::ArrowDown),
+                None => {}
+            }
+        }
+
+        // Sleep until the next interrupt. Check the queues with interrupts disabled,
+        // then re-enable and halt atomically (`sti; hlt`), so input arriving between
+        // the check and the halt can't be left waiting for the next timer tick.
+        x86_64::instructions::interrupts::disable();
+        if input::SCANCODE_QUEUE.is_empty() && input::SERIAL_RX_QUEUE.is_empty() {
+            x86_64::instructions::interrupts::enable_and_hlt();
+        } else {
+            x86_64::instructions::interrupts::enable();
+        }
     }
 }
 
