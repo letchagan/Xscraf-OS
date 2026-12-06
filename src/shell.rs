@@ -77,6 +77,8 @@ impl Shell {
         match key {
             pc_keyboard::KeyCode::ArrowUp => self.history_up(),
             pc_keyboard::KeyCode::ArrowDown => self.history_down(),
+            pc_keyboard::KeyCode::PageUp => crate::vga_buffer::scroll_page_up(),
+            pc_keyboard::KeyCode::PageDown => crate::vga_buffer::scroll_page_down(),
             _ => {}
         }
     }
@@ -159,6 +161,8 @@ impl Shell {
 
     /// Handle one decoded character from the keyboard.
     pub fn handle_char(&mut self, c: char) {
+        // Typing always brings the live screen back, even keys that print nothing.
+        crate::vga_buffer::return_to_live();
         match c {
             '\n' | '\r' => self.submit(),
             '\u{8}' => self.backspace(),
@@ -209,12 +213,14 @@ fn execute(line: &str) {
         "" => {}
         "help" => {
             outln!("Available commands:");
-            outln!("  help        show this list (Up/Down arrows recall previous commands)");
+            outln!("  help        show this list (Up/Down: previous commands, PgUp/PgDn: scroll)");
             outln!("  clear       clear the screen");
             outln!("  echo TEXT   print TEXT");
             outln!("  date        current date and time from the hardware clock (alias: time)");
             outln!("  uptime      time since boot");
             outln!("  mem         memory usage");
+            outln!("  memtest     run the memory subsystem self-test");
+            outln!("  usertest    run user-mode (ring 3) programs, incl. blocked attacks");
             outln!("  tasks       list kernel tasks");
             outln!("  shutdown    power off (aliases: exit, quit, poweroff)");
             outln!("  reboot      restart the system (alias: restart)");
@@ -224,6 +230,8 @@ fn execute(line: &str) {
         "date" | "time" => cmd_date(),
         "uptime" => cmd_uptime(),
         "mem" => cmd_mem(),
+        "memtest" => cmd_memtest(),
+        "usertest" => cmd_usertest(),
         "tasks" => cmd_tasks(),
         "shutdown" | "exit" | "quit" | "poweroff" => crate::power::shutdown(),
         "reboot" | "restart" => crate::power::reboot(),
@@ -262,10 +270,45 @@ fn cmd_mem() {
         free / 1024,
         total / 1024
     );
+    let f = crate::memory::frame_stats();
     outln!(
-        "Usable RAM:  {} MiB (bootloader memory map)",
-        crate::memory::usable_memory_bytes() / (1024 * 1024)
+        "Physical:    {} KiB used, {} KiB free, {} KiB usable RAM",
+        (f.usable - f.free) * 4,
+        f.free * 4,
+        f.usable * 4
     );
+    outln!("             ({} of {} 4 KiB frames free)", f.free, f.usable);
+}
+
+fn cmd_memtest() {
+    let mut passed = 0;
+    let mut failed = 0;
+    let all = crate::memtest::run(&mut |name, ok| {
+        if ok {
+            passed += 1;
+        } else {
+            failed += 1;
+        }
+        outln!("  [{}] {}", if ok { "PASS" } else { "FAIL" }, name);
+    });
+    outln!("memtest: {} ({} passed, {} failed)", if all { "PASS" } else { "FAIL" }, passed, failed);
+}
+
+fn cmd_usertest() {
+    let mut passed = 0;
+    let mut failed = 0;
+    let all = crate::usermode::self_test(&mut |what, result, ok| {
+        if ok {
+            passed += 1;
+        } else {
+            failed += 1;
+        }
+        outln!("  [{}] {}", if ok { "PASS" } else { "FAIL" }, what);
+        if !result.is_empty() {
+            outln!("         -> {}", result);
+        }
+    });
+    outln!("usertest: {} ({} passed, {} failed)", if all { "PASS" } else { "FAIL" }, passed, failed);
 }
 
 fn cmd_tasks() {

@@ -5,19 +5,28 @@ use x86_64::VirtAddr;
 
 pub const DOUBLE_FAULT_IST_INDEX: u16 = 0;
 
+/// Kernel stack sizes in 4 KiB pages (each also gets an unmapped guard page below it).
+const DOUBLE_FAULT_STACK_PAGES: u64 = 5;
+const KERNEL_STACK_PAGES: u64 = 16;
+
 lazy_static! {
+    /// Requires `memory::init` (stacks are mapped through the frame allocator).
     static ref TSS: TaskStateSegment = {
         let mut tss = TaskStateSegment::new();
-        tss.interrupt_stack_table[DOUBLE_FAULT_IST_INDEX as usize] = {
-            const STACK_SIZE: usize = 4096 * 5;
-            static mut STACK: [u8; STACK_SIZE] = [0; STACK_SIZE];
-
-            let stack_start = VirtAddr::from_ptr(&raw const STACK);
-            let stack_end = stack_start + STACK_SIZE;
-            stack_end
-        };
+        // Separate stack for double faults, so a kernel stack overflow can still be reported.
+        tss.interrupt_stack_table[DOUBLE_FAULT_IST_INDEX as usize] =
+            crate::memory::alloc_kernel_stack(DOUBLE_FAULT_STACK_PAGES).expect("no memory for double-fault stack");
+        // RSP0: the stack the CPU switches to when an interrupt or exception arrives while
+        // ring-3 code runs. Also used as the syscall stack (see syscall.rs).
+        tss.privilege_stack_table[0] =
+            crate::memory::alloc_kernel_stack(KERNEL_STACK_PAGES).expect("no memory for kernel stack");
         tss
     };
+}
+
+/// Top of the ring-0 stack used on entry from ring 3 (interrupts and syscalls).
+pub fn kernel_stack_top() -> VirtAddr {
+    TSS.privilege_stack_table[0]
 }
 
 lazy_static! {

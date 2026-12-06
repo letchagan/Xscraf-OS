@@ -153,3 +153,38 @@ pub fn message_count(task_id: TaskId) -> usize {
         .map(|m| m.get_message_count(task_id))
         .unwrap_or(0)
 }
+
+/// Remove a task's message queue and drop any undelivered messages.
+pub fn destroy_queue(task_id: TaskId) {
+    let mut ipc = IPC_MANAGER.lock();
+    if let Some(manager) = ipc.as_mut() {
+        manager.queues.remove(&task_id.as_u64());
+    }
+}
+
+/// Does this task have a message queue?
+pub fn has_queue(task_id: TaskId) -> bool {
+    let ipc = IPC_MANAGER.lock();
+    ipc.as_ref().is_some_and(|m| m.queues.contains_key(&task_id.as_u64()))
+}
+
+/// Why `receive_fitting` returned no message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReceiveError {
+    /// The next message is larger than the caller's limit; it stays queued.
+    TooLarge,
+}
+
+/// Dequeue the next message for `task_id` only if it is at most `max_len` bytes.
+/// `Ok(None)` means the queue is empty (or missing).
+pub fn receive_fitting(task_id: TaskId, max_len: usize) -> Result<Option<Message>, ReceiveError> {
+    let mut ipc = IPC_MANAGER.lock();
+    let Some(queue) = ipc.as_mut().and_then(|m| m.queues.get_mut(&task_id.as_u64())) else {
+        return Ok(None);
+    };
+    match queue.messages.front() {
+        None => Ok(None),
+        Some(m) if m.data.len() > max_len => Err(ReceiveError::TooLarge),
+        Some(_) => Ok(queue.dequeue()),
+    }
+}

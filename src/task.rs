@@ -61,6 +61,8 @@ pub enum Capability {
     TimerInterrupt,
     /// Exit self
     Exit,
+    /// Write text to the console (`write` syscall, fd 1)
+    ConsoleWrite,
 }
 
 /// True if the held range [held_addr, held_addr + held_size) fully contains the
@@ -73,6 +75,29 @@ pub enum Capability {
 fn range_covers(held_addr: u64, held_size: u64, req_addr: u64, req_size: u64) -> bool {
     match (held_addr.checked_add(held_size), req_addr.checked_add(req_size)) {
         (Some(held_end), Some(req_end)) => held_addr <= req_addr && req_end <= held_end,
+        _ => false,
+    }
+}
+
+/// Does the `held` capability permit the `request`? Fails closed: kinds must match and
+/// every bound of the request must be within the held bound.
+fn permits(held: &Capability, request: &Capability) -> bool {
+    use Capability::*;
+    match (held, request) {
+        (Read { addr: a1, size: s1 }, Read { addr: a2, size: s2 })
+        | (Write { addr: a1, size: s1 }, Write { addr: a2, size: s2 }) => range_covers(*a1, *s1, *a2, *s2),
+        (SendMessage { dest_task: d1, max_size: m1 }, SendMessage { dest_task: d2, max_size: m2 }) => {
+            d1 == d2 && m2 <= m1
+        }
+        (ReceiveMessage { max_size: m1 }, ReceiveMessage { max_size: m2 }) => m2 <= m1,
+        (AccessIO { min_port: lo1, max_port: hi1 }, AccessIO { min_port: lo2, max_port: hi2 }) => {
+            lo2 <= hi2 && lo1 <= lo2 && hi2 <= hi1
+        }
+        (AllocMemory { bytes: b1 }, AllocMemory { bytes: b2 }) => b2 <= b1,
+        (CPUBudget { milliseconds: ms1, priority: p1 }, CPUBudget { milliseconds: ms2, priority: p2 }) => {
+            ms2 <= ms1 && p2 <= p1
+        }
+        (CreateTask, CreateTask) | (TimerInterrupt, TimerInterrupt) | (Exit, Exit) | (ConsoleWrite, ConsoleWrite) => true,
         _ => false,
     }
 }
@@ -93,16 +118,11 @@ impl CapabilitySet {
         self.caps.push(cap);
     }
 
-    pub fn has_capability(&self, cap: &Capability) -> bool {
-        self.caps.iter().any(|c| {
-            match (c, cap) {
-                (Capability::Read { addr: a1, size: s1 }, Capability::Read { addr: a2, size: s2 })
-                | (Capability::Write { addr: a1, size: s1 }, Capability::Write { addr: a2, size: s2 }) => {
-                    range_covers(*a1, *s1, *a2, *s2)
-                }
-                (c1, c2) => c1 == c2,
-            }
-        })
+    /// True if some held capability permits the requested one. Bounded capabilities
+    /// permit smaller requests: a held `SendMessage { dest_task: 1, max_size: 64 }` permits
+    /// sending 4 bytes to task 1, but not 65 bytes or any byte to task 2.
+    pub fn has_capability(&self, request: &Capability) -> bool {
+        self.caps.iter().any(|held| permits(held, request))
     }
 
     pub fn attenuate(&self, cap: Capability) -> Option<CapabilitySet> {
@@ -363,6 +383,36 @@ pub fn grant_capability(id: TaskId, cap: Capability) {
     if let Some(mgr) = manager.as_mut() {
         mgr.grant_capability(id, cap);
     }
+}
+
+/// Remove a task record (e.g. when a user program ends). Returns true if it existed.
+/// The task's address space is owned and freed by its creator, not here.
+pub fn remove_task(id: TaskId) -> bool {
+    let mut manager = TASK_MANAGER.lock();
+    let Some(mgr) = manager.as_mut() else { return false };
+    let before = mgr.tasks.len();
+    mgr.tasks.retain(|t| t.id != id);
+    mgr.ready_queue.retain(|&q| q != id);
+    if mgr.current_task_id == Some(id) {
+        mgr.current_task_id = None;
+    }
+    mgr.tasks.len() != before
+}
+
+/// Does task `id` hold a capability permitting `request`? Unknown tasks hold nothing.
+/// Takes the task-manager lock (not for interrupt context).
+pub fn task_permits(id: TaskId, request: &Capability) -> bool {
+    let manager = TASK_MANAGER.lock();
+    manager
+        .as_ref()
+        .and_then(|mgr| mgr.get_task(id))
+        .is_some_and(|t| t.capabilities.has_capability(request))
+}
+
+/// Does a task with this ID exist?
+pub fn task_exists(id: TaskId) -> bool {
+    let manager = TASK_MANAGER.lock();
+    manager.as_ref().is_some_and(|mgr| mgr.get_task(id).is_some())
 }
 
 /// Display summary of one task (used by the shell's `tasks` command).

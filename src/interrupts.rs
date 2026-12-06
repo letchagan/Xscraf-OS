@@ -58,6 +58,21 @@ lazy_static! {
 
         idt.page_fault.set_handler_fn(page_fault_handler);
 
+        // Exceptions user code can trigger. From ring 3 they terminate the program;
+        // from ring 0 they are kernel bugs and panic (see `user_fault_or_panic`).
+        idt.divide_error.set_handler_fn(divide_error_handler);
+        idt.overflow.set_handler_fn(overflow_handler);
+        idt.bound_range_exceeded.set_handler_fn(bound_range_handler);
+        idt.invalid_opcode.set_handler_fn(invalid_opcode_handler);
+        idt.device_not_available.set_handler_fn(device_not_available_handler);
+        idt.x87_floating_point.set_handler_fn(x87_handler);
+        idt.simd_floating_point.set_handler_fn(simd_handler);
+        idt.invalid_tss.set_handler_fn(invalid_tss_handler);
+        idt.segment_not_present.set_handler_fn(segment_not_present_handler);
+        idt.stack_segment_fault.set_handler_fn(stack_segment_handler);
+        idt.general_protection_fault.set_handler_fn(general_protection_handler);
+        idt.alignment_check.set_handler_fn(alignment_check_handler);
+
         unsafe {
             idt.double_fault
                 .set_handler_fn(
@@ -179,8 +194,49 @@ fn breakpoint_handler(
     serial_println!("[EXCEPTION] Breakpoint hit");
 }
 
-/// Page fault (#PF). There is no demand paging or user mode yet, so every page
-/// fault is a kernel bug: report the faulting address (CR2) and cause, then panic.
+/// An exception: if it interrupted ring-3 code, terminate the user program (never
+/// returns, resumes the kernel); otherwise it is a kernel bug, so panic with details.
+fn user_fault_or_panic(vector: u8, frame: &InterruptStackFrame, error_code: u64, address: u64) {
+    if frame.code_segment & 3 == 3 {
+        crate::usermode::kill_from_exception(vector, frame.instruction_pointer.as_u64(), error_code, address);
+    }
+    panic!(
+        "[EXCEPTION] {} in kernel (error code {:#x})
+{:#?}",
+        crate::usermode::exception_name(vector),
+        error_code,
+        frame
+    );
+}
+
+macro_rules! fault_handler {
+    ($name:ident, $vector:expr) => {
+        extern "x86-interrupt" fn $name(frame: InterruptStackFrame) {
+            user_fault_or_panic($vector, &frame, 0, 0);
+        }
+    };
+    ($name:ident, $vector:expr, error_code) => {
+        extern "x86-interrupt" fn $name(frame: InterruptStackFrame, error_code: u64) {
+            user_fault_or_panic($vector, &frame, error_code, 0);
+        }
+    };
+}
+
+fault_handler!(divide_error_handler, 0);
+fault_handler!(overflow_handler, 4);
+fault_handler!(bound_range_handler, 5);
+fault_handler!(invalid_opcode_handler, 6);
+fault_handler!(device_not_available_handler, 7);
+fault_handler!(invalid_tss_handler, 10, error_code);
+fault_handler!(segment_not_present_handler, 11, error_code);
+fault_handler!(stack_segment_handler, 12, error_code);
+fault_handler!(general_protection_handler, 13, error_code);
+fault_handler!(x87_handler, 16);
+fault_handler!(alignment_check_handler, 17, error_code);
+fault_handler!(simd_handler, 19);
+
+/// Page fault (#PF). From ring 3 the program is terminated. From ring 0 it is a
+/// kernel bug: report the faulting address (CR2) and cause, then panic.
 /// Without this handler a #PF escalates to a double fault and CR2 context is lost.
 extern "x86-interrupt"
 fn page_fault_handler(
@@ -190,6 +246,14 @@ fn page_fault_handler(
     use x86_64::registers::control::Cr2;
 
     let fault_addr = Cr2::read();
+    if stack_frame.code_segment & 3 == 3 {
+        crate::usermode::kill_from_exception(
+            14,
+            stack_frame.instruction_pointer.as_u64(),
+            error_code.bits(),
+            fault_addr.as_u64(),
+        );
+    }
     serial_println!(
         "[EXCEPTION] PAGE FAULT at {:#x} ({:?}) rip={:#x}",
         fault_addr.as_u64(),
@@ -230,8 +294,13 @@ fn double_fault_handler(
 
 extern "x86-interrupt"
 fn timer_interrupt_handler(
-    _stack_frame: InterruptStackFrame,
+    stack_frame: InterruptStackFrame,
 ) {
+    // Count ticks that interrupted ring-3 code (CPU switched to TSS.rsp0 for these).
+    if stack_frame.code_segment & 3 == 3 {
+        crate::usermode::USER_TIMER_TICKS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    }
+
     // Call scheduler to switch tasks (if ready)
     unsafe {
         crate::scheduler::on_timer_tick();
